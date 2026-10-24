@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: uge-shop
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: uge-shop}
+  template:
+    metadata:
+      labels: {app: uge-shop}
+    spec:
+      hostNetwork: true
+      containers:
+        - name: web
+          image: registry.example/uge-shop:latest
+          ports: [{containerPort: 5000}]
+          securityContext:
+            privileged: true
+          env:
+            - name: PAYMENT_API_TOKEN
+              value: ***REMOVED***
