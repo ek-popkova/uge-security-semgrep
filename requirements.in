@@ -1,0 +1,5 @@
+# direct dependencies of uge-shop, requirements.txt is generated from this file with:
+#   pip-compile --generate-hashes requirements.in
+flask==3.1.3
+requests==2.34.2
+gunicorn==27.0.1
