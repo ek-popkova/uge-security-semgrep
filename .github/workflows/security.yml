@@ -1,0 +1,97 @@
+# TP3 Part F - security gate: the build-sign job runs only if all the checks pass
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:   # lets me start the workflow by hand from the Actions tab
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_VERSION: 8.30.1
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history, not only the last commit
+      - name: gitleaks (whole git history)
+        run: |
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar xz gitleaks
+          ./gitleaks detect --source . --redact -v
+
+  sast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install semgrep
+      - name: semgrep (my rules + public Python ruleset)
+        run: semgrep --metrics=off --config rules/ --config p/python --error .
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pip-audit
+      - name: pip-audit
+        run: pip-audit -r requirements.txt --no-deps --disable-pip --strict
+
+  iac:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install checkov
+      - name: checkov (Dockerfile and Kubernetes)
+        run: |
+          checkov --skip-download --quiet --compact -f Dockerfile --framework dockerfile
+          checkov --skip-download --quiet --compact -d k8s --framework kubernetes
+
+  build-sign:
+    needs: [secrets, sast, dependencies, iac]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write      # OIDC token for keyless signing (Fulcio + Rekor)
+      attestations: write  # build provenance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: sigstore/cosign-installer@v3
+      - uses: anchore/sbom-action/download-syft@v0
+      - name: build the release and the SBOM
+        run: |
+          git archive --format=tar.gz --prefix=uge-shop-1.0/ -o uge-shop-1.0.tar.gz HEAD
+          syft dir:. -o cyclonedx-json=sbom.cdx.json
+      - name: keyless signature and SBOM attestation
+        run: |
+          cosign sign-blob --yes --bundle app.bundle uge-shop-1.0.tar.gz
+          cosign attest-blob --yes --type cyclonedx --predicate sbom.cdx.json --bundle sbom.att.bundle uge-shop-1.0.tar.gz
+      - name: build provenance (SLSA)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: uge-shop-1.0.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            uge-shop-1.0.tar.gz
+            sbom.cdx.json
+            app.bundle
+            sbom.att.bundle
