@@ -1,0 +1,55 @@
+# TP3 Part B - my Semgrep rules for uge-shop (the first rule is the example of the kit).
+rules:
+  - id: flask-debug-enabled
+    languages: [python]
+    severity: WARNING
+    message: Flask debug mode exposes an interactive debugger — never in production.
+    metadata: {cwe: "CWE-489", owasp: "A02:2025 Security Misconfiguration"}
+    pattern: $APP.run(..., debug=True, ...)
+
+  - id: sql-built-from-string
+    languages: [python]
+    severity: ERROR
+    message: SQL query built from a string (%, f-string, + or .format). Use a parameterised query with ? and a tuple of values.
+    metadata: {cwe: "CWE-89: SQL Injection", owasp: "A05:2025 Injection"}
+    pattern-either:
+      - pattern: $DB.execute("..." % ..., ...)
+      - pattern: $DB.execute(f"...", ...)
+      - pattern: $DB.execute("..." + ..., ...)
+      - pattern: $DB.execute("...".format(...), ...)
+
+  - id: weak-password-hash
+    languages: [python]
+    severity: ERROR
+    message: MD5 and SHA-1 are fast hashes without salt, passwords can be cracked very quickly. Use a slow salted hash (Argon2id, scrypt, bcrypt).
+    metadata: {cwe: "CWE-916: Use of Password Hash With Insufficient Computational Effort", owasp: "A04:2025 Cryptographic Failures"}
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+      - pattern: hashlib.new("md5", ...)
+      - pattern: hashlib.new("sha1", ...)
+
+  - id: tls-verification-disabled
+    languages: [python]
+    severity: ERROR
+    message: TLS certificate verification is disabled, so a man in the middle can read and change the traffic.
+    metadata: {cwe: "CWE-295: Improper Certificate Validation", owasp: "A04:2025 Cryptographic Failures"}
+    pattern-either:
+      - pattern: requests.$METHOD(..., verify=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+
+  - id: hard-coded-secret
+    languages: [python]
+    severity: ERROR
+    message: A secret is written in the source code. Read it from an environment variable or a secret manager.
+    metadata: {cwe: "CWE-798: Use of Hard-coded Credentials", owasp: "A07:2025 Authentication Failures"}
+    pattern-either:
+      - patterns:
+          - pattern: $NAME = "$VALUE"
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: (?i).*(secret|token|passw|api_?key).*
+          - metavariable-regex:
+              metavariable: $VALUE
+              regex: .{8,}
+      - pattern: $APP.config["SECRET_KEY"] = "..."
