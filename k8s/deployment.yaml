@@ -1,7 +1,9 @@
+# TP3 Part D - hardened deployment of uge-shop
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: uge-shop
+  namespace: uge-shop
 spec:
   replicas: 2
   selector:
@@ -10,13 +12,78 @@ spec:
     metadata:
       labels: {app: uge-shop}
     spec:
-      hostNetwork: true
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: web
-          image: registry.example/uge-shop:latest
+          # image by digest: the digest is the one printed by "docker push" (filled in by the CI)
+          image: registry.example/uge-shop@sha256:8e1b6c1d3f2a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9012345678
+          imagePullPolicy: Always
           ports: [{containerPort: 5000}]
           securityContext:
-            privileged: true
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
           env:
-            - name: PAYMENT_API_TOKEN
-              value: ***REMOVED***
+            # the app reads the secrets from these files (Kubernetes secret mounted as a volume)
+            - name: PAYMENT_API_TOKEN_FILE
+              value: /run/secrets/uge-shop/payment-api-token
+            - name: FLASK_SECRET_KEY_FILE
+              value: /run/secrets/uge-shop/flask-secret-key
+          volumeMounts:
+            - {name: secrets, mountPath: /run/secrets/uge-shop, readOnly: true}
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          livenessProbe:
+            httpGet: {path: /health, port: 5000}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet: {path: /health, port: 5000}
+            periodSeconds: 10
+      volumes:
+        - name: secrets
+          secret: {secretName: uge-shop-secrets, defaultMode: 0400}
+        - name: data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+# only the ingress controller can reach the app; the app can only do DNS and HTTPS,
+# and never the cloud metadata service (169.254.169.254)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: uge-shop
+  namespace: uge-shop
+spec:
+  podSelector:
+    matchLabels: {app: uge-shop}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
+      ports: [{port: 5000, protocol: TCP}]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [169.254.169.254/32]
+      ports: [{port: 443, protocol: TCP}]
